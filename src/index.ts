@@ -1,0 +1,64 @@
+import { readFile } from "node:fs/promises";
+import { Redis } from "ioredis";
+import pg from "pg";
+import { PostgresLedgerStore } from "./db/postgres-ledger.js";
+import { BullMqShardDispatcher, SiteIngestionCoordinator } from "./queue/bullmq-coordinator.js";
+import { createAppServer } from "./server.js";
+
+async function main(): Promise<void> {
+  const port = Number(process.env.PORT ?? 3000);
+  const databaseUrl =
+    process.env.DATABASE_URL ?? "postgres://pyrock:pyrock@localhost:5432/pyrock_ingest";
+  const redisUrl = process.env.REDIS_URL ?? "redis://localhost:6379";
+  const shardCount = Number(process.env.INGEST_SHARD_COUNT ?? 8);
+  const reorderWindowMs = Number(process.env.REORDER_WINDOW_MS ?? 400);
+
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  const schemaSql = await readFile(new URL("./db/schema.sql", import.meta.url), "utf8");
+  await pool.query(schemaSql);
+
+  const redis = new Redis(redisUrl, { maxRetriesPerRequest: null });
+  const store = new PostgresLedgerStore(pool);
+
+  const config = {
+    shardCount,
+    reorderWindowMs,
+    maxAttempts: 4,
+    backoffDelayMs: 250
+  };
+  const dispatcher = new BullMqShardDispatcher(redis, config);
+  const coordinator = new SiteIngestionCoordinator(store, dispatcher, config);
+  dispatcher.startWorkers(redis, coordinator);
+
+  const serverDeps = process.env.WHATSAPP_WEBHOOK_SECRET
+    ? { store, coordinator, webhookSecret: process.env.WHATSAPP_WEBHOOK_SECRET }
+    : { store, coordinator };
+  const server = createAppServer(serverDeps);
+
+  await new Promise<void>((resolve) => {
+    server.listen(port, () => {
+      console.log(
+        `[whatsapp-site-ingest-guard] listening on :${port} (shards=${shardCount}, reorderWindowMs=${reorderWindowMs})`
+      );
+      resolve();
+    });
+  });
+
+  const shutdown = async () => {
+    server.close();
+    await dispatcher.close();
+    await redis.quit();
+    await pool.end();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+const isEntrypoint = process.argv[1]?.endsWith("index.js") || process.argv[1]?.endsWith("index.ts");
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error("Fatal startup failure:", err);
+    process.exit(1);
+  });
+}

@@ -46,10 +46,10 @@ POST /webhooks/whatsapp ──► FNV-1a Hash Shard Router (tenantId:siteId)
 ## Quick Start
 
 ```bash
-# 1. Start PostgreSQL 16 + Redis 7 (or entire stack)
-docker compose up -d postgres redis
+# 1. Start PostgreSQL 16 + Redis 7 (mapped to host ports 55432 & 56379 to avoid local 5432/6379 conflicts)
+docker compose up -d postgres redis --wait
 
-# 2. Configure environment
+# 2. Configure environment (defaults match 55432 & 56379)
 cp .env.example .env
 
 # 3. Install, typecheck, build, test, and run live E2E demo

@@ -39,7 +39,11 @@ export function normalizeCloudWebhook(
       const value = change.value;
       const phoneNumberId = value?.metadata?.phone_number_id ?? "cloud-default";
       for (const msg of value?.messages ?? []) {
-        const siteId = routing.siteIdByPhone?.[msg.from] ?? routing.defaultSiteId;
+        const map = routing.siteIdByPhone;
+        const siteId =
+          map && Object.prototype.hasOwnProperty.call(map, msg.from)
+            ? map[msg.from]!
+            : routing.defaultSiteId;
         const kind =
           msg.type === "audio" ? "voice_note" : msg.type === "image" ? "image_receipt" : "text";
         const rawText =

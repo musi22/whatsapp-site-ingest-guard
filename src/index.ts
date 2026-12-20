@@ -30,9 +30,17 @@ async function main(): Promise<void> {
   const coordinator = new SiteIngestionCoordinator(store, dispatcher, config);
   dispatcher.startWorkers(redis, coordinator);
 
-  const serverDeps = process.env.WHATSAPP_WEBHOOK_SECRET
-    ? { store, coordinator, webhookSecret: process.env.WHATSAPP_WEBHOOK_SECRET }
-    : { store, coordinator };
+  const apiTokens = process.env.API_TOKENS_JSON
+    ? (JSON.parse(process.env.API_TOKENS_JSON) as Record<string, string>)
+    : undefined;
+  const serverDeps = {
+    store,
+    coordinator,
+    ...(process.env.WHATSAPP_WEBHOOK_SECRET
+      ? { webhookSecret: process.env.WHATSAPP_WEBHOOK_SECRET }
+      : {}),
+    ...(apiTokens ? { apiTokens } : {})
+  };
   const server = createAppServer(serverDeps);
 
   await new Promise<void>((resolve) => {

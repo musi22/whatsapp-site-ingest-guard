@@ -6,9 +6,52 @@ export type InboundSource = z.infer<typeof InboundSourceSchema>;
 export const InboundKindSchema = z.enum(["text", "voice_note", "image_receipt"]);
 export type InboundKind = z.infer<typeof InboundKindSchema>;
 
+export const TenantOrSiteIdSchema = z.string().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/);
+
+const BLOCKED_PRIVATE_HOST_PATTERNS: RegExp[] = [
+  /^localhost$/i,
+  /^127\./,
+  /^10\./,
+  /^0\./,
+  /^169\.254\./,
+  /^192\.168\./,
+  /^172\.(1[6-9]|2\d|3[01])\./,
+  /^\[?::1\]?$/i,
+  /^\[?fe80:/i,
+  /^\[?fc00:/i,
+  /^\[?fd[0-9a-f]{2}:/i,
+  /^\[?::ffff:/i,
+  /\.local$/i,
+  /\.internal$/i
+];
+
+export function isSafePublicHttpsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") {
+      return false;
+    }
+    if (parsed.username || parsed.password) {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return !BLOCKED_PRIVATE_HOST_PATTERNS.some((re) => re.test(host));
+  } catch {
+    return false;
+  }
+}
+
+export const SafeHttpsUrlSchema = z
+  .string()
+  .url()
+  .max(2048)
+  .refine(isSafePublicHttpsUrl, {
+    message: "attachmentUrl must be a public https:// URL without private/loopback hosts or credentials"
+  });
+
 export const WhatsAppInboundEventSchema = z.object({
-  tenantId: z.string().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/),
-  siteId: z.string().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/),
+  tenantId: TenantOrSiteIdSchema,
+  siteId: TenantOrSiteIdSchema,
   chatJid: z.string().min(3).max(128),
   senderPhone: z.string().min(4).max(32),
   providerMessageId: z.string().min(1).max(128),
@@ -17,18 +60,18 @@ export const WhatsAppInboundEventSchema = z.object({
   source: InboundSourceSchema,
   kind: InboundKindSchema,
   rawText: z.string().min(1).max(4000),
-  attachmentUrl: z.string().url().optional(),
+  attachmentUrl: SafeHttpsUrlSchema.optional(),
   fencingEpoch: z.number().int().positive().optional(),
   sessionId: z.string().min(1).max(64).optional(),
   // Optional structured override (e.g. extracted by STT/VLM before queue enqueue)
   structuredAction: z
     .object({
       eventType: z.enum(["DELIVERY_IN", "ISSUE_OUT", "VENDOR_INVOICE", "STOCK_AUDIT"]),
-      materialCode: z.string().min(1).max(64),
+      materialCode: z.string().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/),
       unit: z.enum(["bags", "tons", "pcs", "liters"]),
-      quantity: z.number().nonnegative(),
-      unitPriceMinor: z.number().int().nonnegative().optional(),
-      invoicedAmountMinor: z.number().int().nonnegative().optional()
+      quantity: z.number().nonnegative().max(1_000_000),
+      unitPriceMinor: z.number().int().nonnegative().max(100_000_000).optional(),
+      invoicedAmountMinor: z.number().int().nonnegative().max(10_000_000_000).optional()
     })
     .optional()
 });
@@ -124,6 +167,22 @@ export class FencingViolationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "FencingViolationError";
+  }
+}
+
+export class AuthorizationError extends Error {
+  readonly statusCode: 401 | 403;
+  constructor(message: string, statusCode: 401 | 403 = 403) {
+    super(message);
+    this.name = "AuthorizationError";
+    this.statusCode = statusCode;
+  }
+}
+
+export class PayloadTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PayloadTooLargeError";
   }
 }
 

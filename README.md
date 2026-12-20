@@ -33,11 +33,14 @@ POST /webhooks/whatsapp ──► FNV-1a Hash Shard Router (tenantId:siteId)
 | **Split-brain Baileys pods corrupting Signal keys** | `wa_sessions` lease table with monotonic `fencing_epoch` CAS updates; stale workers throw `FencingViolationError` and step down cleanly |
 | **Poison payload inside burst** (e.g. unit mismatch `tons` vs `bags`) | Per-item SQL `SAVEPOINT` isolates poison events into `dead_letter_events` + `UnrecoverableError` without blocking valid events behind it |
 | **Transient DB/network crash mid-transaction** | Full `ROLLBACK` on transaction failure + BullMQ exponential backoff retries + DLQ (`TRANSIENT_EXHAUSTED`) with `POST /dlq/:id/replay` |
+| **Cross-tenant IDOR / unauthenticated DLQ access** | Tenant-scoped `API_TOKENS_JSON` Bearer enforcement via `timingSafeEqual` + fails closed on cross-tenant reads & DLQ replays (`401`/`403`) |
+| **SSRF / watermark poisoning / split-brain spoofing** | Strict `https://` public-host-only `attachmentUrl`, 60s max future clock skew, strict hex `sha256` HMAC check, exact `fencingEpoch === active`, prototype-safe Cloud routing |
 
 ## Leakage Invariants Checked
 
 - **`INVOICE_EXCEEDS_GRN`**: Vendor billed quantity exceeds cumulative `verified_received_qty` at that site.
-- **`NEGATIVE_STOCK_ISSUE`**: Material issued out exceeds current `on_hand_qty`.
+- **`PHANTOM_ZERO_QTY_INVOICE`**: Vendor billed positive money against zero delivered quantity.
+- **`NEGATIVE_STOCK_ISSUE`**: Material issued out exceeds current `on_hand_qty` (using fixed 6-decimal `roundQty` precision to avoid IEEE-754 false alerts).
 - **`AUDIT_SHRINKAGE`**: Physical `STOCK_AUDIT` count falls below ledger `on_hand_qty`.
 
 ## Quick Start

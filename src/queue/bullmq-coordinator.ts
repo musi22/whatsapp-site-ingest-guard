@@ -1,6 +1,7 @@
 import { Queue, UnrecoverableError, Worker, type ConnectionOptions, type Job } from "bullmq";
 import { parseSiteAction } from "../domain/parser-and-leakage.js";
 import {
+  AuthorizationError,
   FencingViolationError,
   FlushBufferedResult,
   LedgerStore,
@@ -71,10 +72,21 @@ export class SiteIngestionCoordinator {
     return { shard, jobId, event };
   }
 
-  async replayDeadLetter(dlqId: string): Promise<{ jobId: string; shard: number }> {
-    const records = await this.store.listDeadLetters();
+  async replayDeadLetter(
+    dlqId: string,
+    authorizedTenantId?: string
+  ): Promise<{ jobId: string; shard: number }> {
+    const records = await this.store.listDeadLetters(
+      authorizedTenantId && authorizedTenantId !== "*" ? authorizedTenantId : undefined
+    );
     const target = records.find((r) => r.dlqId === dlqId);
     if (!target) {
+      if (authorizedTenantId && authorizedTenantId !== "*") {
+        const all = await this.store.listDeadLetters();
+        if (all.some((r) => r.dlqId === dlqId)) {
+          throw new AuthorizationError(`Cross-tenant DLQ replay denied for ${dlqId}`, 403);
+        }
+      }
       throw new Error(`Dead-letter record ${dlqId} not found`);
     }
     const parsed = WhatsAppInboundEventSchema.safeParse(target.payload);

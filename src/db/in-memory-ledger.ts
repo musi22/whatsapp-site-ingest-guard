@@ -90,11 +90,21 @@ export class InMemoryLedgerStore implements LedgerStore {
         return { outcome: "DUPLICATE_IGNORED", providerMessageId: event.providerMessageId };
       }
 
-      if (event.sessionId !== undefined && event.fencingEpoch !== undefined) {
+      const maxClockSkewMs = 60_000;
+      if (event.messageTimestampMs > event.receivedAtMs + maxClockSkewMs) {
+        throw new PoisonMessageError(
+          `Future messageTimestampMs exceeds clock skew tolerance (${event.providerMessageId})`
+        );
+      }
+
+      if (event.fencingEpoch !== undefined && event.sessionId === undefined) {
+        throw new FencingViolationError("fencingEpoch provided without sessionId");
+      }
+      if (event.sessionId !== undefined) {
         const session = this.sessions.get(this.sessionKey(event.tenantId, event.sessionId));
-        if (session && event.fencingEpoch < session.fencingEpoch) {
+        if (session && event.fencingEpoch !== session.fencingEpoch) {
           throw new FencingViolationError(
-            `Stale session fencingEpoch=${event.fencingEpoch} < active=${session.fencingEpoch}`
+            `Fencing mismatch for ${event.sessionId}: event epoch=${String(event.fencingEpoch)} !== active=${session.fencingEpoch}`
           );
         }
       }

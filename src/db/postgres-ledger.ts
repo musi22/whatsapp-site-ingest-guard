@@ -58,15 +58,25 @@ export class PostgresLedgerStore implements LedgerStore {
     return this.withTransaction(async (client) => {
       await this.lockSite(client, event.tenantId, event.siteId);
 
-      if (event.sessionId !== undefined && event.fencingEpoch !== undefined) {
+      const maxClockSkewMs = 60_000;
+      if (event.messageTimestampMs > event.receivedAtMs + maxClockSkewMs) {
+        throw new PoisonMessageError(
+          `Future messageTimestampMs exceeds clock skew tolerance (${event.providerMessageId})`
+        );
+      }
+
+      if (event.fencingEpoch !== undefined && event.sessionId === undefined) {
+        throw new FencingViolationError("fencingEpoch provided without sessionId");
+      }
+      if (event.sessionId !== undefined) {
         const sessRes = await client.query<{ fencing_epoch: string | number }>(
           `SELECT fencing_epoch FROM wa_sessions WHERE tenant_id = $1 AND session_id = $2`,
           [event.tenantId, event.sessionId]
         );
         const row = sessRes.rows[0];
-        if (row && event.fencingEpoch < Number(row.fencing_epoch)) {
+        if (row && event.fencingEpoch !== Number(row.fencing_epoch)) {
           throw new FencingViolationError(
-            `Stale session fencingEpoch=${event.fencingEpoch} < active=${row.fencing_epoch}`
+            `Fencing mismatch for ${event.sessionId}: event epoch=${String(event.fencingEpoch)} !== active=${row.fencing_epoch}`
           );
         }
       }
@@ -160,6 +170,7 @@ export class PostgresLedgerStore implements LedgerStore {
         } catch (err) {
           if (err instanceof PoisonMessageError) {
             await client.query("ROLLBACK TO SAVEPOINT flush_item");
+            await client.query("RELEASE SAVEPOINT flush_item");
             await client.query(
               `UPDATE inbound_messages SET status = 'DEAD_LETTER'
                WHERE tenant_id = $1 AND provider_message_id = $2`,

@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { InMemoryLedgerStore } from "../src/db/in-memory-ledger.js";
 import {
   computeSiteShard,
+  InProcessShardDispatcher,
+  parseRedisConnectionOptions,
   sanitizeBullMqJobId,
   SiteIngestionCoordinator,
   type IngestJobPayload,
@@ -275,5 +277,48 @@ describe("BullMQ sharding, DLQ classification, and Baileys split-brain fencing",
 
     const sum = await store.getSiteSummary("t1", "s-chain");
     expect(sum.balances[0]?.onHandQty).toBe(15);
+  });
+
+  it("parses Redis URLs into per-Worker options and drains delayed jobs in InProcessShardDispatcher", async () => {
+    const conn = parseRedisConnectionOptions("rediss://worker:secret@redis.internal:6380/2");
+    expect(conn).toEqual({
+      host: "redis.internal",
+      port: 6380,
+      username: "worker",
+      password: "secret",
+      db: 2,
+      tls: {},
+      maxRetriesPerRequest: null
+    });
+
+    const store = new InMemoryLedgerStore();
+    const dispatcher = new InProcessShardDispatcher({ maxAttempts: 2, backoffDelayMs: 10 });
+    const coordinator = new SiteIngestionCoordinator(store, dispatcher, {
+      shardCount: 4,
+      reorderWindowMs: 40,
+      maxAttempts: 2,
+      backoffDelayMs: 10
+    });
+    dispatcher.attachCoordinator(coordinator);
+
+    const now = Date.now();
+    await coordinator.enqueueInbound({
+      tenantId: "t-live",
+      siteId: "s-live",
+      chatJid: "c@g.us",
+      senderPhone: "919800000001",
+      providerMessageId: "live-1",
+      messageTimestampMs: now,
+      receivedAtMs: now + 5,
+      source: "cloud_api",
+      kind: "text",
+      rawText: "DELIVERY_IN 18 bags cement @400"
+    });
+
+    await new Promise((r) => setTimeout(r, 120));
+    await dispatcher.close();
+
+    const summary = await store.getSiteSummary("t-live", "s-live");
+    expect(summary.balances[0]?.onHandQty).toBe(18);
   });
 });

@@ -52,11 +52,17 @@ docker compose up -d postgres redis
 # 2. Configure environment
 cp .env.example .env
 
-# 3. Install, typecheck, test, and run
+# 3. Install, typecheck, build, test, and run live E2E demo
 npm install
 npm run typecheck
+npm run build
 npm test
-npm run dev
+npm run demo
+
+# Or run the standalone HTTP server without Docker:
+# STORAGE_MODE=memory npm start
+# Or run full Postgres + Redis stack:
+# npm run dev
 ```
 
 ## Endpoints

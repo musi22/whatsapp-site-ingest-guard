@@ -192,6 +192,99 @@ export class SiteIngestionCoordinator {
   }
 }
 
+/** Parses redis:// / rediss:// URLs into per-Worker BullMQ ConnectionOptions (avoids shared blocking sockets). */
+export function parseRedisConnectionOptions(redisUrl: string): ConnectionOptions {
+  const url = new URL(redisUrl);
+  const dbText = url.pathname.replace(/^\//, "");
+  const db = dbText ? Number(dbText) : 0;
+  return {
+    host: url.hostname || "127.0.0.1",
+    port: url.port ? Number(url.port) : 6379,
+    maxRetriesPerRequest: null,
+    ...(url.username ? { username: decodeURIComponent(url.username) } : {}),
+    ...(url.password ? { password: decodeURIComponent(url.password) } : {}),
+    ...(Number.isFinite(db) && db > 0 ? { db } : {}),
+    ...(url.protocol === "rediss:" ? { tls: {} } : {})
+  };
+}
+
+/**
+ * In-process shard dispatcher mirroring BullMQ shard concurrency=1, jobId dedupe,
+ * delayed flush timers, and retry/backoff semantics for dependency-free runs & tests.
+ */
+export class InProcessShardDispatcher implements ShardDispatcher {
+  private readonly shardChains = new Map<number, Promise<void>>();
+  private readonly seenJobIds = new Set<string>();
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private coordinator: SiteIngestionCoordinator | null = null;
+  private closed = false;
+
+  constructor(private readonly config: Pick<CoordinatorConfig, "maxAttempts" | "backoffDelayMs">) {}
+
+  attachCoordinator(coordinator: SiteIngestionCoordinator): void {
+    this.coordinator = coordinator;
+  }
+
+  async enqueue(
+    shardIndex: number,
+    _jobName: string,
+    payload: IngestJobPayload,
+    options: { jobId: string; delayMs?: number }
+  ): Promise<void> {
+    if (this.closed || this.seenJobIds.has(options.jobId)) {
+      return;
+    }
+    this.seenJobIds.add(options.jobId);
+
+    const scheduleRun = () => {
+      const prev = this.shardChains.get(shardIndex) ?? Promise.resolve();
+      const next = prev
+        .then(async () => {
+          if (this.closed || !this.coordinator) return;
+          for (let attempt = 0; attempt < this.config.maxAttempts; attempt += 1) {
+            try {
+              await this.coordinator.handleJob(payload, {
+                attemptsMade: attempt,
+                maxAttempts: this.config.maxAttempts
+              });
+              return;
+            } catch (err) {
+              if (err instanceof UnrecoverableError || attempt + 1 >= this.config.maxAttempts) {
+                return;
+              }
+              await new Promise((r) => setTimeout(r, this.config.backoffDelayMs * 2 ** attempt));
+            }
+          }
+        })
+        .catch(() => undefined);
+      this.shardChains.set(shardIndex, next);
+    };
+
+    if (options.delayMs !== undefined && options.delayMs > 0) {
+      const timer = setTimeout(() => {
+        this.timers.delete(timer);
+        scheduleRun();
+      }, options.delayMs);
+      this.timers.add(timer);
+      return;
+    }
+    scheduleRun();
+  }
+
+  async drain(): Promise<void> {
+    await Promise.all([...this.shardChains.values()]);
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    for (const t of this.timers) {
+      clearTimeout(t);
+    }
+    this.timers.clear();
+    await this.drain();
+  }
+}
+
 /**
  * Real BullMQ shard cluster: creates `shardCount` queues (`concurrency: 1` per worker)
  * so every event for the same `tenantId:siteId` executes serially without head-of-line
